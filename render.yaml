@@ -6,3 +6,4 @@ services:
     buildCommand: python -m py_compile server.py
     startCommand: python server.py
     healthCheckPath: /
+    numInstances: 1

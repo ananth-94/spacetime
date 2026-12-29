@@ -1,7 +1,13 @@
-import json, random, secrets, socket, threading, argparse, string, os
+import json, random, secrets, socket, threading, argparse, string, os, time
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
+TURN_SECONDS = 30
+
+def deadline(r):
+    seconds = r['timer']
+    return time.monotonic()+seconds if seconds else None
+
 lock=threading.RLock()
 rooms={}
 join_urls=[]
@@ -32,29 +38,40 @@ def legal(g,i,p):
     x,y=xy(i,g['n']); a,b=xy(g['players'][p],g['n'])
     return abs(y-b)<=abs(x-a)
 
-def team(r,p): return p if r['count']==2 else p%2
+def team(r,p): return p%2 if r['mode']=='team' else p
+
+def target(r): return 8 if r['mode']=='team' else {2:6,3:5,4:4}[r['count']]
 
 def start(r):
-    n=11 if r['count']==2 else 15
+    n=15 if r['mode']=='team' else {2:11,3:13,4:15}[r['count']]
     cells=list(range(n*n)); random.shuffle(cells)
     players=cells[:r['count']]; gems=cells[r['count']:r['count']+n]
-    r['game']=dict(n=n,players=players,gems=gems,edges=list(zip(gems,gems[1:]+gems[:1])),open=set(players),scores=[0,0],turn=0,done=False,winner=None,log=['Game started.'])
+    r['game']=dict(n=n,players=players,gems=gems,edges=list(zip(gems,gems[1:]+gems[:1])),open=set(players),scores=[0]*(2 if r['mode']=='team' else r['count']),turn=0,done=False,winner=None,deadline=deadline(r),arrow=None,serial=0)
+
+def finish(r):
+    g=r['game']; g['done']=True
+    best=max(g['scores']); leaders=[i for i,v in enumerate(g['scores']) if v==best]
+    g['winner']=leaders[0] if len(leaders)==1 else None
+
+def advance(r):
+    g=r['game']; n=g['n']
+    g['turn']=(g['turn']+1)%r['count']; g['deadline']=deadline(r)
+    if not any(legal(g,j,g['turn']) for j in range(n*n)): finish(r)
+
+def tick(r):
+    g=r['game']
+    if g and not g['done'] and g['deadline'] is not None and time.monotonic()>=g['deadline']:
+        g['arrow']=None
+        advance(r)
 
 def move(r,i):
     g=r['game']; p=g['turn']; n=g['n']
     if not legal(g,i,p): raise ValueError('Illegal move')
-    g['players'][p]=i; g['open'].add(i); found=i in g['gems']
-    if found: g['scores'][team(r,p)]+=1
-    x,y=xy(i,n); m=n//2
-    g['log'].append(f"{r['names'][p]} → ({x-m}, {m-y}) · "+('Gem found!' if found else 'Tile revealed'))
-    if g['scores'][team(r,p)] >= (6 if n==11 else 8):
-        g['done']=True; g['winner']=team(r,p)
-    else:
-        g['turn']=(p+1)%r['count']
-        if not any(legal(g,j,g['turn']) for j in range(n*n)):
-            g['done']=True
-            if g['scores'][0]!=g['scores'][1]: g['winner']=g['scores'].index(max(g['scores']))
-    if g['done']: g['log'].append('Game over. All tiles revealed.')
+    origin=g['players'][p]; g['players'][p]=i; g['open'].add(i)
+    g['serial']+=1; g['arrow']=[origin,i,p,g['serial']]; g['arrow_until']=time.monotonic()+2
+    if i in g['gems']: g['scores'][team(r,p)]+=1
+    if g['scores'][team(r,p)]>=target(r): finish(r)
+    else: advance(r)
 
 def visible_segments(g):
     n=g['n']; result=[]
@@ -73,13 +90,14 @@ def visible_segments(g):
     return result
 
 def state(r,token):
+    tick(r)
     seat=r['seats'].get(token)
     if seat is None: raise ValueError('Invalid session; join again')
-    g=r['game']; base=dict(room=r['id'],count=r['count'],seat=seat,host=seat==0,joined=len(r['seats']),names=r['names'],lobby=g is None,chat=r['chat'])
+    g=r['game']; base=dict(room=r['id'],mode=r['mode'],count=r['count'],seat=seat,host=seat==0,joined=len(r['seats']),names=r['names'],lobby=g is None,chat=r['chat'],timer=r['timer'])
     if seat==0: base['join_urls']=join_urls
     if g is not None:
         opened=set(range(g['n']**2)) if g['done'] else g['open']
-        base.update(n=g['n'],players=g['players'],open=list(opened),gems=[i for i in g['gems'] if i in opened],segments=visible_segments(dict(g,open=opened)),scores=g['scores'],turn=g['turn'],done=g['done'],winner=g['winner'],log=g['log'],legal=[i for i in range(g['n']**2) if not g['done'] and legal(g,i,g['turn'])])
+        base.update(target=target(r),remaining=None if g['deadline'] is None else (0 if g['done'] else max(0,g['deadline']-time.monotonic())),arrow=g.get('arrow') if g.get('arrow_until',0)>time.monotonic() else None,n=g['n'],players=g['players'],open=list(opened),gems=[i for i in g['gems'] if i in opened],segments=visible_segments(dict(g,open=opened)),scores=g['scores'],turn=g['turn'],done=g['done'],winner=g['winner'],legal=[i for i in range(g['n']**2) if not g['done'] and legal(g,i,g['turn'])])
     return base
 
 def name_of(value):
@@ -115,7 +133,7 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 if action=='create':
                     name=name_of(d.get('name')); code=new_id(); token=secrets.token_urlsafe(24)
-                    r=dict(id=code,count=2,seats={token:0},names=[name],game=None,chat=[]); rooms[code]=r
+                    r=dict(id=code,mode='individual',count=2,timer=30,seats={token:0},names=[name],game=None,chat=[]); rooms[code]=r
                 elif action=='join':
                     code=str(d.get('room','')).strip().upper(); r=rooms.get(code)
                     if not r: raise ValueError('Room not found')
@@ -126,11 +144,15 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     code=d.get('room',''); r=rooms.get(code)
                     if not r or token not in r['seats']: raise ValueError('Join a room first')
-                    p=r['seats'][token]; g=r['game']
+                    p=r['seats'][token]; tick(r); g=r['game']
                     if action=='config':
-                        v=int(d['count'])
-                        if p!=0 or g is not None or v not in (2,4,5,6) or v<len(r['names']): raise ValueError('Invalid configuration')
-                        r['count']=v
+                        v=int(d['count']); mode=d.get('mode')
+                        if p!=0 or g is not None or mode not in ('individual','team') or v not in ((2,3,4) if mode=='individual' else (4,6)) or v<len(r['names']): raise ValueError('Invalid configuration')
+                        r['count']=v; r['mode']=mode
+                    elif action=='timer':
+                        v=d.get('seconds')
+                        if p!=0 or g is not None or type(v) is not int or v not in (0,45,30,15): raise ValueError('Invalid timer setting')
+                        r['timer']=v
                     elif action=='start':
                         if p!=0 or g is not None or len(r['names'])!=r['count']: raise ValueError('Wait for all players to join')
                         start(r)
@@ -158,5 +180,11 @@ if __name__=='__main__':
     for url in join_urls: print('  '+url)
     if not join_urls: print('No LAN address detected. Check network and restart.')
     print('Keep this window open. Ctrl+C to stop.',flush=True)
+    def clock():
+        while True:
+            time.sleep(.1)
+            with lock:
+                for r in rooms.values(): tick(r)
+    threading.Thread(target=clock,daemon=True).start()
     try: server.serve_forever()
     except KeyboardInterrupt: server.server_close()

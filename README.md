@@ -1,12 +1,17 @@
-# Spacetime — Render edition
+# Spacetime — Render v1.2
 
-Upload the contents of this folder to the root of your GitHub repository.
+Multiplayer browser game. Create a room, configure players and turn timer, and share the invite link. Includes room chat, scoring, teams and end-game reveal.
 
-## Deploy on Render
-1. In the Render dashboard choose New > Web Service and connect the GitHub repo.
-2. Choose Python 3, build command `python -m py_compile server.py`, start command `python server.py`. Choose a plan and deploy. Alternatively use New > Blueprint with render.yaml (review the plan before applying).
-3. Open the public onrender.com URL shown in the dashboard. Create a room, copy the invite link and share it. Each player enters a name and joins.
+## Deploy
+1. Upload the **contents** of this folder to the root of a GitHub repository (including `render.yaml` and `.gitignore`).
+2. In Render, choose **New > Blueprint**, connect the repository and review the configuration before deploying. The blueprint requests a free web service; availability and limits depend on Render.
+3. Alternatively choose **New > Web Service**, connect the repository, select Python, build command `python -m py_compile server.py`, and start command `python server.py`. Use one instance.
+4. Open the public URL provided by Render. Create a room and share the invite link with players.
 
-The server binds to 0.0.0.0 and reads PORT from the environment. No pip packages are needed. Run locally with `python server.py` (default port 8000).
+No third-party Python packages are required. The server reads Render's `PORT` environment variable and binds to `0.0.0.0`.
 
-Rooms, chat and game state are held in memory. A restart, redeploy or free-tier sleep can clear games. Use one instance only; do not scale horizontally without shared storage. Free services may sleep when idle. This is a small prototype, not a hardened public service; add abuse controls and persistent storage before opening to a large audience.
+## Local testing
+Run `python server.py` and open http://localhost:8000.
+
+## Limitations
+Rooms, chat and games are stored in memory. Restarts, redeploys and service sleep may interrupt or erase games. Free services may spin down when idle. Run one instance only; multiple instances do not share room state. This prototype is intended for small groups, not unrestricted public traffic.
